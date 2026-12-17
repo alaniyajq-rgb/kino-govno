@@ -1,9 +1,10 @@
 // GET  /api/room — всё содержимое комнаты
-// POST /api/room — действие: add | status | remove | rate
+// POST /api/room — действие: add | status | remove | rate | kp
 import { kv, parse } from "../lib/store.js";
 import { fetchItem, TmdbError } from "../lib/tmdb.js";
 import { cleanItemKey, roomKey, loadRoom, isPerson } from "../lib/room.js";
 import { checkPin } from "../lib/pin.js";
+import { lookupKp } from "../lib/kp.js";
 
 const MAX_ITEMS = 500;
 
@@ -31,6 +32,7 @@ export default async function handler(req, res) {
         if (all && Object.keys(all).length >= MAX_ITEMS) return res.status(400).json({ error: "В списке уже 500 позиций" });
         const [kind, id] = key.split("-");
         const item = await fetchItem(kind, Number(id));
+        try { item.kpId = (await lookupKp([item])).get(key) || null; } catch {}
         await kv.hset(itemsKey, {
           [key]: JSON.stringify({ ...item, status: "queue", addedBy: member, addedAt: Date.now(), watchedAt: null }),
         });
@@ -62,6 +64,21 @@ export default async function handler(req, res) {
         if (score === 0) await kv.hdel(ratingsKey, `${key}|${member}`);
         else if (Number.isInteger(score) && score >= 1 && score <= 10) await kv.hset(ratingsKey, { [`${key}|${member}`]: String(score) });
         else return res.status(400).json({ error: "Оценка от 1 до 10" });
+        break;
+      }
+      case "kp": {
+        // Досчитать номера Кинопоиска для фильмов, у которых их ещё не искали
+        const all = Object.values((await kv.hgetall(itemsKey)) || {}).map(parse).filter((i) => i && i.kpId === undefined);
+        if (!all.length) break;
+        let found;
+        try { found = await lookupKp(all); } catch { break; }
+        const fresh = (await kv.hgetall(itemsKey)) || {};
+        const upd = {};
+        for (const i of all) {
+          const cur = parse(fresh[i.key]);
+          if (cur && cur.kpId === undefined) upd[i.key] = JSON.stringify({ ...cur, kpId: found.get(i.key) || null });
+        }
+        if (Object.keys(upd).length) await kv.hset(itemsKey, upd);
         break;
       }
       default:

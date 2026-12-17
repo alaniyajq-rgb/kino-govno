@@ -125,6 +125,19 @@ function enterRoom() {
   show("app");
   render();
   startPolling();
+  fillKinopoisk();
+}
+
+// Один раз досчитать номера Кинопоиска для старых фильмов
+let kpAsked = false;
+async function fillKinopoisk() {
+  if (kpAsked || !state.room.items.some((i) => i.kpId === undefined)) return;
+  kpAsked = true;
+  try {
+    state.room = await act({ action: "kp" });
+    render();
+    if ($("#sheet").open) renderSheet();
+  } catch {}
 }
 
 // ---------- Отрисовка комнаты ----------
@@ -133,9 +146,9 @@ function render() {
   if (!room) return;
 
   const meName = room.members.find((m) => m.id === ME)?.name || "";
-  $("#members").innerHTML = room.members
+  setHTML($("#members"), room.members
     .map((m) => `<span class="avatar${m.id === ME ? " me" : ""}" style="background:${colorFor(m.id)}">${esc(m.name.slice(0, 1))}</span>`)
-    .join("") + `<span class="me-name">${esc(meName)}</span>`;
+    .join("") + `<span class="me-name">${esc(meName)}</span>`);
   $("#members").setAttribute("aria-label", `Вы — ${meName}. Нажмите, чтобы сменить`);
 
   const queue = room.items.filter((i) => i.status !== "watched");
@@ -159,7 +172,7 @@ function render() {
   const grid = $("#grid");
   const empty = $("#empty");
   if (!list.length) {
-    grid.innerHTML = "";
+    grid.replaceChildren();
     empty.hidden = false;
     empty.innerHTML = state.tab === "queue"
       ? (queue.length
@@ -169,7 +182,38 @@ function render() {
     return;
   }
   empty.hidden = true;
-  grid.innerHTML = list.map(cardHTML).join("");
+  patchGrid(grid, list);
+}
+
+// Меняем только те карточки, что изменились: иначе постеры перезагружаются и список мигает
+function setHTML(el, html) {
+  if (el._html !== html) { el.innerHTML = html; el._html = html; }
+}
+function patchGrid(grid, list) {
+  const old = new Map([...grid.children].map((el) => [el.dataset.open, el]));
+  const tpl = document.createElement("template");
+  let prev = null;
+  for (const i of list) {
+    const html = cardHTML(i);
+    let el = old.get(i.key);
+    old.delete(i.key);
+    if (!el || el._html !== html) {
+      tpl.innerHTML = html.trim();
+      const fresh = tpl.content.firstElementChild;
+      fresh._html = html;
+      if (el) {
+        // постер тот же — переносим уже загруженную картинку, чтобы не мигала
+        const a = el.querySelector(".poster img"), b = fresh.querySelector(".poster img");
+        if (a && b && a.getAttribute("src") === b.getAttribute("src")) b.replaceWith(a);
+        el.replaceWith(fresh);
+      }
+      el = fresh;
+    }
+    const want = prev ? prev.nextElementSibling : grid.firstElementChild;
+    if (want !== el) grid.insertBefore(el, want);
+    prev = el;
+  }
+  old.forEach((el) => el.remove());
 }
 
 function cardHTML(i) {
@@ -212,10 +256,14 @@ function renderSheet() {
     i.vote && `<span class="tmdb">TMDB ${i.vote.toFixed(1)}</span>`,
     ...(i.genres || []).map((g) => `<span>${esc(g)}</span>`),
   ].filter(Boolean).join("");
-  const kp = `https://www.kinopoisk.ru/index.php?kp_query=${encodeURIComponent(i.title + (i.year ? " " + i.year : ""))}`;
+  // Прямая ссылка на страницу фильма открывается в приложении Кинопоиска, если оно установлено.
+  // Если номер не нашёлся — поиск на сайте.
+  const kp = i.kpId
+    ? `https://www.kinopoisk.ru/${i.kind === "tv" ? "series" : "film"}/${i.kpId}/`
+    : `https://www.kinopoisk.ru/index.php?kp_query=${encodeURIComponent(i.title + (i.year ? " " + i.year : ""))}`;
   const tmdbUrl = `https://www.themoviedb.org/${i.kind}/${i.tmdbId}?language=ru-RU`;
 
-  $("#sheetBody").innerHTML = `
+  setHTML($("#sheetBody"), `
     <button class="sheet-close" data-close aria-label="Закрыть">×</button>
     ${posterHTML(i, "w500")}
     <div>
@@ -247,7 +295,7 @@ function renderSheet() {
         <a class="ext" href="${tmdbUrl}" target="_blank" rel="noopener">TMDB ↗</a>
       </div>
       <div class="added-by">Добавил: ${esc(nameOf(i.addedBy))}</div>
-    </div>`;
+    </div>`);
 }
 const plural = (n, a, b, c) => (n % 10 === 1 && n % 100 !== 11 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? b : c);
 
