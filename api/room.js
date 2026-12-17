@@ -1,13 +1,21 @@
 // GET  /api/room — всё содержимое комнаты
 // POST /api/room — действие: add | status | remove | rate | kp | ratings
 import { kv, parse } from "../lib/store.js";
-import { fetchItem, TmdbError } from "../lib/tmdb.js";
+import { fetchItem, tmdb, TmdbError } from "../lib/tmdb.js";
 import { cleanItemKey, roomKey, loadRoom, isPerson } from "../lib/room.js";
 import { checkPin } from "../lib/pin.js";
 import { lookupKp } from "../lib/kp.js";
 import { fetchRatings, ratingsEnabled, RATINGS_TTL, LimitError } from "../lib/ratings.js";
 
 const MAX_ITEMS = 500;
+
+// Пора ли (пере)запросить оценки: с оценками — раз в две недели, без — раз в сутки;
+// фильмы, проверенные старой версией и оставшиеся без оценок, — сразу
+function isStale(i, now) {
+  const has = i.kpRating || i.imdbRating;
+  if (!has && (i.ratingsV || 0) < 2) return true;
+  return !(i.ratingsAt > now - (has ? RATINGS_TTL : 24 * 3600 * 1000));
+}
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
@@ -77,7 +85,10 @@ export default async function handler(req, res) {
         const all = Object.values((await kv.hgetall(itemsKey)) || {}).map(parse).filter((i) => i && i.kpId === undefined);
         if (!all.length) break;
         let found;
-        try { found = await lookupKp(all); } catch { break; }
+        try { found = await lookupKp(all); } catch (e) {
+          try { await kv.set("diag:kp", JSON.stringify({ at: Date.now(), error: String(e.message || e).slice(0, 200) })); } catch {}
+          break;
+        }
         const fresh = (await kv.hgetall(itemsKey)) || {};
         const upd = {};
         for (const i of all) {
@@ -95,7 +106,7 @@ export default async function handler(req, res) {
         const now = start;
         const deadline = start + 18000;
         const stale = Object.values((await kv.hgetall(itemsKey)) || {}).map(parse)
-          .filter((i) => i && !(i.ratingsAt > now - RATINGS_TTL) && !(i.ratingsTry > now - 10 * 60 * 1000))
+          .filter((i) => i && isStale(i, now) && !(i.ratingsTry > now - 10 * 60 * 1000))
           .sort((a, b) => (a.ratingsAt || 0) - (b.ratingsAt || 0) || (a.key < b.key ? -1 : 1));
         const got = {};
         const failed = [];
@@ -105,8 +116,13 @@ export default async function handler(req, res) {
           if (stop || Date.now() - start > 12000) break;
           diag.tried++;
           try {
+            if (!i.imdbId) {
+              // у сериалов TMDB отдаёт IMDb только отдельным запросом
+              try { i.imdbId = (await tmdb(`/${i.kind}/${i.tmdbId}/external_ids`)).imdb_id || null; } catch {}
+            }
             const r = await fetchRatings(i, deadline);
-            got[i.key] = r || {};
+            if (r) r.imdbId = i.imdbId;
+            got[i.key] = r || { imdbId: i.imdbId };
             if (r && (r.kpRating || r.imdbRating)) diag.ok++; else diag.empty++;
           } catch (e) {
             const code = e.status || e.name || "error";
@@ -123,9 +139,11 @@ export default async function handler(req, res) {
           if (cur) upd[key] = JSON.stringify({
             ...cur,
             kpId: cur.kpId || r.kpId || null,
+            imdbId: cur.imdbId || r.imdbId || null,
             kpRating: r.kpRating ?? null,
             imdbRating: r.imdbRating ?? null,
             ratingsAt: now,
+            ratingsV: 2,
             ratingsTry: undefined,
           });
         }
