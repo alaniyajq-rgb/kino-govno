@@ -1,10 +1,11 @@
 // GET  /api/room — всё содержимое комнаты
-// POST /api/room — действие: add | status | remove | rate | kp
+// POST /api/room — действие: add | status | remove | rate | kp | ratings
 import { kv, parse } from "../lib/store.js";
 import { fetchItem, TmdbError } from "../lib/tmdb.js";
 import { cleanItemKey, roomKey, loadRoom, isPerson } from "../lib/room.js";
 import { checkPin } from "../lib/pin.js";
 import { lookupKp } from "../lib/kp.js";
+import { fetchRatings, ratingsEnabled, RATINGS_TTL, LimitError } from "../lib/ratings.js";
 
 const MAX_ITEMS = 500;
 
@@ -33,6 +34,11 @@ export default async function handler(req, res) {
         const [kind, id] = key.split("-");
         const item = await fetchItem(kind, Number(id));
         try { item.kpId = (await lookupKp([item])).get(key) || null; } catch {}
+        try {
+          const r = await fetchRatings(item);
+          if (r) Object.assign(item, { kpId: item.kpId || r.kpId, kpRating: r.kpRating, imdbRating: r.imdbRating });
+          if (ratingsEnabled()) item.ratingsAt = Date.now();
+        } catch {}
         await kv.hset(itemsKey, {
           [key]: JSON.stringify({ ...item, status: "queue", addedBy: member, addedAt: Date.now(), watchedAt: null }),
         });
@@ -77,6 +83,41 @@ export default async function handler(req, res) {
         for (const i of all) {
           const cur = parse(fresh[i.key]);
           if (cur && cur.kpId === undefined) upd[i.key] = JSON.stringify({ ...cur, kpId: found.get(i.key) || null });
+        }
+        if (Object.keys(upd).length) await kv.hset(itemsKey, upd);
+        break;
+      }
+      case "ratings": {
+        // Подтянуть оценки КП и IMDb для фильмов без оценок или с устаревшими — не больше 8 за раз
+        if (!ratingsEnabled()) break;
+        const now = Date.now();
+        const stale = Object.values((await kv.hgetall(itemsKey)) || {}).map(parse)
+          .filter((i) => i && !(i.ratingsAt > now - RATINGS_TTL))
+          .sort((a, b) => (a.ratingsAt || 0) - (b.ratingsAt || 0))
+          .slice(0, 8);
+        const got = {};
+        for (const i of stale) {
+          try {
+            got[i.key] = (await fetchRatings(i)) || {};
+          } catch (e) {
+            if (e instanceof LimitError) break;
+            continue; // временная ошибка — попробуем в следующий раз
+          }
+          await new Promise((r) => setTimeout(r, 220)); // у API лимит 5 запросов в секунду на поиск
+        }
+        if (!Object.keys(got).length) break;
+        const fresh = (await kv.hgetall(itemsKey)) || {};
+        const upd = {};
+        for (const [key, r] of Object.entries(got)) {
+          const cur = parse(fresh[key]);
+          if (!cur) continue;
+          upd[key] = JSON.stringify({
+            ...cur,
+            kpId: cur.kpId || r.kpId || cur.kpId,
+            kpRating: r.kpRating ?? null,
+            imdbRating: r.imdbRating ?? null,
+            ratingsAt: now,
+          });
         }
         if (Object.keys(upd).length) await kv.hset(itemsKey, upd);
         break;

@@ -125,7 +125,26 @@ function enterRoom() {
   show("app");
   render();
   startPolling();
-  fillKinopoisk();
+  fillKinopoisk().then(fillRatings);
+}
+
+// Подтянуть оценки КП и IMDb для фильмов, где их ещё нет (порциями по 8)
+const RATINGS_TTL = 14 * 24 * 3600 * 1000;
+let ratingsAsked = false;
+async function fillRatings() {
+  if (ratingsAsked) return;
+  ratingsAsked = true;
+  for (let n = 0; n < 8; n++) {
+    const stale = () => state.room.items.filter((i) => !(i.ratingsAt > Date.now() - RATINGS_TTL)).length;
+    const before = stale();
+    if (!before) return;
+    try {
+      state.room = await act({ action: "ratings" });
+    } catch { return; }
+    render();
+    if ($("#sheet").open) renderSheet();
+    if (stale() >= before) return; // ключа нет или лимит исчерпан
+  }
 }
 
 // Один раз досчитать номера Кинопоиска для старых фильмов
@@ -163,7 +182,7 @@ function render() {
   let list = (state.tab === "queue" ? queue : watched).filter((i) => state.kind === "all" || i.kind === state.kind);
   const by = {
     added: (a, b) => (state.tab === "watched" ? (b.watchedAt || 0) - (a.watchedAt || 0) : (b.addedAt || 0) - (a.addedAt || 0)),
-    tmdb: (a, b) => (b.vote || 0) - (a.vote || 0),
+    tmdb: (a, b) => mainRating(b) - mainRating(a),
     ours: (a, b) => (avgOf(b.key) ?? -1) - (avgOf(a.key) ?? -1),
     year: (a, b) => (b.year || 0) - (a.year || 0),
   };
@@ -216,11 +235,22 @@ function patchGrid(grid, list) {
   old.forEach((el) => el.remove());
 }
 
+// Рейтинги на постере: Кинопоиск и IMDb, а если их нет — TMDB
+const mainRating = (i) => i.kpRating || i.imdbRating || i.vote || 0;
+function ratingBadges(i) {
+  const rs = [
+    i.kpRating && `<span class="badge kp" title="Рейтинг Кинопоиска"><i>КП</i>${i.kpRating.toFixed(1)}</span>`,
+    i.imdbRating && `<span class="badge imdb" title="Рейтинг IMDb"><i>IMDb</i>${i.imdbRating.toFixed(1)}</span>`,
+  ].filter(Boolean);
+  if (!rs.length && i.vote) rs.push(`<span class="badge" title="Рейтинг TMDB">${i.vote.toFixed(1)}</span>`);
+  return rs.length ? `<span class="badges">${rs.join("")}</span>` : "";
+}
+
 function cardHTML(i) {
   const avg = avgOf(i.key);
   const watched = i.status === "watched";
   const badges =
-    (i.vote ? `<span class="badge" title="Рейтинг TMDB">${i.vote.toFixed(1)}</span>` : "") +
+    ratingBadges(i) +
     (watched && avg !== null ? `<span class="badge ours" title="Наша оценка">★ ${avg.toFixed(1)}</span>` : "") +
     `<span class="kind-tag">${kindLabel(i.kind)}</span>`;
   const who = watched
@@ -253,7 +283,9 @@ function renderSheet() {
     `<span>${kindLabel(i.kind)}</span>`,
     i.seasons && `<span>${i.seasons} ${plural(i.seasons, "сезон", "сезона", "сезонов")}</span>`,
     i.runtime && `<span>${i.runtime} мин${i.kind === "tv" ? " / серия" : ""}</span>`,
-    i.vote && `<span class="tmdb">TMDB ${i.vote.toFixed(1)}</span>`,
+    i.kpRating && `<span class="rt kp">Кинопоиск ${i.kpRating.toFixed(1)}</span>`,
+    i.imdbRating && `<span class="rt imdb">IMDb ${i.imdbRating.toFixed(1)}</span>`,
+    i.vote && `<span class="rt">TMDB ${i.vote.toFixed(1)}</span>`,
     ...(i.genres || []).map((g) => `<span>${esc(g)}</span>`),
   ].filter(Boolean).join("");
   // Прямая ссылка на страницу фильма открывается в приложении Кинопоиска, если оно установлено.
