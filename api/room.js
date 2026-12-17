@@ -1,10 +1,9 @@
 // GET  /api/room — всё содержимое комнаты
-// POST /api/room — действие: add | status | remove | rate | kp | ratings
+// POST /api/room — действие: add | status | remove | rate | ratings
 import { kv, parse } from "../lib/store.js";
 import { fetchItem, tmdb, TmdbError } from "../lib/tmdb.js";
 import { cleanItemKey, roomKey, loadRoom, isPerson } from "../lib/room.js";
 import { checkPin } from "../lib/pin.js";
-import { lookupKp } from "../lib/kp.js";
 import { fetchRatings, ratingsEnabled, RATINGS_TTL, LimitError } from "../lib/ratings.js";
 
 const MAX_ITEMS = 500;
@@ -40,13 +39,8 @@ export default async function handler(req, res) {
         const all = await kv.hgetall(itemsKey);
         if (all && Object.keys(all).length >= MAX_ITEMS) return res.status(400).json({ error: "В списке уже 500 позиций" });
         const [kind, id] = key.split("-");
+        // Сохраняем сразу после TMDB; оценки Кинопоиска и IMDb сайт догружает отдельным запросом (action: "ratings")
         const item = await fetchItem(kind, Number(id));
-        try { item.kpId = (await lookupKp([item])).get(key) || null; } catch {}
-        try {
-          const r = await fetchRatings(item, Date.now() + 8000);
-          if (r) Object.assign(item, { kpId: item.kpId || r.kpId, kpRating: r.kpRating, imdbRating: r.imdbRating });
-          if (ratingsEnabled()) item.ratingsAt = Date.now();
-        } catch {}
         await kv.hset(itemsKey, {
           [key]: JSON.stringify({ ...item, status: "queue", addedBy: member, addedAt: Date.now(), watchedAt: null }),
         });
@@ -80,24 +74,6 @@ export default async function handler(req, res) {
         else return res.status(400).json({ error: "Оценка от 1 до 10" });
         break;
       }
-      case "kp": {
-        // Досчитать номера Кинопоиска для фильмов, у которых их ещё не искали
-        const all = Object.values((await kv.hgetall(itemsKey)) || {}).map(parse).filter((i) => i && i.kpId === undefined);
-        if (!all.length) break;
-        let found;
-        try { found = await lookupKp(all); } catch (e) {
-          try { await kv.set("diag:kp", JSON.stringify({ at: Date.now(), error: String(e.message || e).slice(0, 200) })); } catch {}
-          break;
-        }
-        const fresh = (await kv.hgetall(itemsKey)) || {};
-        const upd = {};
-        for (const i of all) {
-          const cur = parse(fresh[i.key]);
-          if (cur && cur.kpId === undefined) upd[i.key] = JSON.stringify({ ...cur, kpId: found.get(i.key) || null });
-        }
-        if (Object.keys(upd).length) await kv.hset(itemsKey, upd);
-        break;
-      }
       case "ratings": {
         // Подтянуть оценки КП и IMDb для фильмов без оценок или с устаревшими.
         // Новые фильмы начинаем не позже чем через 12 с, всё заканчиваем к 18 с (лимит функции — 30 с) и сохраняем всё, что успели.
@@ -107,7 +83,7 @@ export default async function handler(req, res) {
         const deadline = start + 18000;
         const stale = Object.values((await kv.hgetall(itemsKey)) || {}).map(parse)
           .filter((i) => i && isStale(i, now) && !(i.ratingsTry > now - 10 * 60 * 1000))
-          .sort((a, b) => (a.ratingsAt || 0) - (b.ratingsAt || 0) || (a.key < b.key ? -1 : 1));
+          .sort((a, b) => (a.ratingsAt || 0) - (b.ratingsAt || 0) || (b.addedAt || 0) - (a.addedAt || 0)); // свежедобавленные — первыми
         const got = {};
         const failed = [];
         const diag = { at: now, tried: 0, ok: 0, empty: 0, errors: {} };

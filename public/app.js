@@ -125,14 +125,17 @@ function enterRoom() {
   show("app");
   render();
   startPolling();
-  fillKinopoisk().then(fillRatings);
+  fillRatings();
 }
 
 // Подтянуть оценки КП и IMDb для фильмов, где их ещё нет. Сервер делает порцию за раз и говорит, осталось ли ещё.
-let ratingsAsked = false;
+let ratingsBusy = false;
 async function fillRatings() {
-  if (ratingsAsked) return;
-  ratingsAsked = true;
+  if (ratingsBusy) return;
+  ratingsBusy = true;
+  try { await ratingsLoop(); } finally { ratingsBusy = false; }
+}
+async function ratingsLoop() {
   for (let n = 0; n < 15; n++) {
     let res;
     try { res = await act({ action: "ratings" }); } catch { return; }
@@ -142,18 +145,6 @@ async function fillRatings() {
     if ($("#sheet").open) renderSheet();
     if (!more) return;
   }
-}
-
-// Один раз досчитать номера Кинопоиска для старых фильмов
-let kpAsked = false;
-async function fillKinopoisk() {
-  if (kpAsked || !state.room.items.some((i) => i.kpId === undefined)) return;
-  kpAsked = true;
-  try {
-    state.room = await act({ action: "kp" });
-    render();
-    if ($("#sheet").open) renderSheet();
-  } catch {}
 }
 
 // ---------- Отрисовка комнаты ----------
@@ -422,6 +413,7 @@ $("#results").addEventListener("click", async (e) => {
     render();
     renderResults();
     toast("Добавлено в очередь");
+    fillRatings(); // оценки КП и IMDb подтянутся через пару секунд
   } catch (err) {
     toast(err.message);
     b.disabled = false;
