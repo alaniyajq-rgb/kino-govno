@@ -128,22 +128,19 @@ function enterRoom() {
   fillKinopoisk().then(fillRatings);
 }
 
-// Подтянуть оценки КП и IMDb для фильмов, где их ещё нет (порциями по 8)
-const RATINGS_TTL = 14 * 24 * 3600 * 1000;
+// Подтянуть оценки КП и IMDb для фильмов, где их ещё нет. Сервер делает порцию за раз и говорит, осталось ли ещё.
 let ratingsAsked = false;
 async function fillRatings() {
   if (ratingsAsked) return;
   ratingsAsked = true;
-  for (let n = 0; n < 8; n++) {
-    const stale = () => state.room.items.filter((i) => !(i.ratingsAt > Date.now() - RATINGS_TTL)).length;
-    const before = stale();
-    if (!before) return;
-    try {
-      state.room = await act({ action: "ratings" });
-    } catch { return; }
+  for (let n = 0; n < 15; n++) {
+    let res;
+    try { res = await act({ action: "ratings" }); } catch { return; }
+    const { more, ...room } = res;
+    state.room = room;
     render();
     if ($("#sheet").open) renderSheet();
-    if (stale() >= before) return; // ключа нет или лимит исчерпан
+    if (!more) return;
   }
 }
 

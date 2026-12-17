@@ -35,7 +35,7 @@ export default async function handler(req, res) {
         const item = await fetchItem(kind, Number(id));
         try { item.kpId = (await lookupKp([item])).get(key) || null; } catch {}
         try {
-          const r = await fetchRatings(item);
+          const r = await fetchRatings(item, Date.now() + 8000);
           if (r) Object.assign(item, { kpId: item.kpId || r.kpId, kpRating: r.kpRating, imdbRating: r.imdbRating });
           if (ratingsEnabled()) item.ratingsAt = Date.now();
         } catch {}
@@ -88,39 +88,56 @@ export default async function handler(req, res) {
         break;
       }
       case "ratings": {
-        // Подтянуть оценки КП и IMDb для фильмов без оценок или с устаревшими — не больше 8 за раз
+        // Подтянуть оценки КП и IMDb для фильмов без оценок или с устаревшими.
+        // Новые фильмы начинаем не позже чем через 12 с, всё заканчиваем к 18 с (лимит функции — 30 с) и сохраняем всё, что успели.
         if (!ratingsEnabled()) break;
-        const now = Date.now();
+        const start = Date.now();
+        const now = start;
+        const deadline = start + 18000;
         const stale = Object.values((await kv.hgetall(itemsKey)) || {}).map(parse)
-          .filter((i) => i && !(i.ratingsAt > now - RATINGS_TTL))
-          .sort((a, b) => (a.ratingsAt || 0) - (b.ratingsAt || 0))
-          .slice(0, 8);
+          .filter((i) => i && !(i.ratingsAt > now - RATINGS_TTL) && !(i.ratingsTry > now - 10 * 60 * 1000))
+          .sort((a, b) => (a.ratingsAt || 0) - (b.ratingsAt || 0) || (a.key < b.key ? -1 : 1));
         const got = {};
+        const failed = [];
+        const diag = { at: now, tried: 0, ok: 0, empty: 0, errors: {} };
+        let stop = false;
         for (const i of stale) {
+          if (stop || Date.now() - start > 12000) break;
+          diag.tried++;
           try {
-            got[i.key] = (await fetchRatings(i)) || {};
+            const r = await fetchRatings(i, deadline);
+            got[i.key] = r || {};
+            if (r && (r.kpRating || r.imdbRating)) diag.ok++; else diag.empty++;
           } catch (e) {
-            if (e instanceof LimitError) break;
-            continue; // временная ошибка — попробуем в следующий раз
+            const code = e.status || e.name || "error";
+            diag.errors[code] = (diag.errors[code] || 0) + 1;
+            if (e instanceof LimitError) stop = true;
+            else if (code !== "timeout") failed.push(i.key);
+            else break;
           }
-          await new Promise((r) => setTimeout(r, 220)); // у API лимит 5 запросов в секунду на поиск
         }
-        if (!Object.keys(got).length) break;
         const fresh = (await kv.hgetall(itemsKey)) || {};
         const upd = {};
         for (const [key, r] of Object.entries(got)) {
           const cur = parse(fresh[key]);
-          if (!cur) continue;
-          upd[key] = JSON.stringify({
+          if (cur) upd[key] = JSON.stringify({
             ...cur,
-            kpId: cur.kpId || r.kpId || cur.kpId,
+            kpId: cur.kpId || r.kpId || null,
             kpRating: r.kpRating ?? null,
             imdbRating: r.imdbRating ?? null,
             ratingsAt: now,
+            ratingsTry: undefined,
           });
         }
+        // Неудачные не держим в начале очереди: повторим через 10 минут
+        for (const key of failed) {
+          const cur = parse(fresh[key]);
+          if (cur) upd[key] = JSON.stringify({ ...cur, ratingsTry: now });
+        }
         if (Object.keys(upd).length) await kv.hset(itemsKey, upd);
-        break;
+        diag.left = Math.max(0, stale.length - Object.keys(got).length - failed.length);
+        try { await kv.set("diag:ratings", JSON.stringify(diag)); } catch {}
+        return res.status(200).json({ ...(await loadRoom()), more: !stop && diag.left > 0 && diag.tried > 0 });
       }
       default:
         return res.status(400).json({ error: "Неизвестное действие" });
