@@ -24,14 +24,21 @@ const state = {
 
 // ---------- API ----------
 async function api(path, opts = {}) {
+  const headers = { "x-pin": LS.get("pin", "") };
+  if (opts.body) headers["content-type"] = "application/json";
   const r = await fetch(path, {
     method: opts.body ? "POST" : "GET",
-    headers: opts.body ? { "content-type": "application/json" } : {},
+    headers,
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   let data = {};
   try { data = await r.json(); } catch {}
-  if (!r.ok) { const e = new Error(data.error || "Сервер не ответил, попробуйте ещё раз"); e.status = r.status; throw e; }
+  if (!r.ok) {
+    const e = new Error(data.error || "Сервер не ответил, попробуйте ещё раз");
+    e.status = r.status;
+    if (data.pin) { stopPolling(); showPin(); }
+    throw e;
+  }
   return data;
 }
 const act = (body) => api("/api/room", { body: { member: ME, ...body } });
@@ -68,7 +75,7 @@ const metaLine = (i) => [i.year, kindLabel(i.kind), ...(i.genres || []).slice(0,
 
 // ---------- Экраны ----------
 function show(id) {
-  for (const s of ["who", "app"]) $("#" + s).hidden = s !== id;
+  for (const s of ["pin", "who", "app"]) $("#" + s).hidden = s !== id;
 }
 
 async function boot() {
@@ -77,13 +84,26 @@ async function boot() {
   try {
     state.room = await api("/api/room");
   } catch (e) {
-    toast(e.message);
-    setTimeout(boot, 4000);
+    if (!(e.status === 401 && !LS.get("pin"))) toast(e.message);
+    if (!e.status || e.status >= 500) setTimeout(boot, 4000);
     return;
   }
   if (state.room.members.some((m) => m.id === ME)) enterRoom();
   else showWho();
 }
+
+function showPin() {
+  if (!$("#pin").hidden) return;
+  $("#pinInput").value = "";
+  show("pin");
+  $("#pinInput").focus();
+}
+$("#pinForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  LS.set("pin", $("#pinInput").value.trim());
+  $("#pin").hidden = true;
+  boot();
+});
 
 function showWho() {
   $("#whoList").innerHTML = state.room.members

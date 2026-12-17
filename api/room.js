@@ -3,11 +3,13 @@
 import { kv, parse } from "../lib/store.js";
 import { fetchItem, TmdbError } from "../lib/tmdb.js";
 import { cleanItemKey, roomKey, loadRoom, isPerson } from "../lib/room.js";
+import { checkPin } from "../lib/pin.js";
 
 const MAX_ITEMS = 500;
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
+  if (!(await checkPin(req, res))) return;
 
   if (req.method === "GET") return res.status(200).json(await loadRoom());
   if (req.method !== "POST") return res.status(405).json({ error: "Метод не поддерживается" });

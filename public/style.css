@@ -118,6 +118,13 @@ select { padding: 8px 10px; font-size: 14px; }
 .brand em, .logo em { font-style: normal; color: var(--gold); }
 .lead { color: var(--muted); text-align: center; margin: 0 0 8px; text-wrap: balance; }
 .lead b { color: var(--ink); }
+.pin-form { display: flex; flex-direction: column; gap: 12px; align-items: center; }
+.pin-form input {
+  width: 180px; text-align: center;
+  font: 700 28px var(--f-mono); letter-spacing: .4em;
+  padding: 12px 8px 12px calc(8px + .4em);
+}
+.pin-form .btn { width: 180px; }
 .who-list { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .who-btn {
   display: flex; flex-direction: column; align-items: center; gap: 12px;
