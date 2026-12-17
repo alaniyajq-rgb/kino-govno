@@ -7,22 +7,12 @@ const LS = {
   get(k, d = null) { try { return JSON.parse(localStorage.getItem("kv_" + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem("kv_" + k, JSON.stringify(v)); } catch {} },
 };
-function memberId() {
-  let id = LS.get("member");
-  if (!/^[a-z0-9]{12,32}$/.test(id || "")) {
-    const a = new Uint8Array(12);
-    crypto.getRandomValues(a);
-    id = Array.from(a, (b) => (b % 36).toString(36)).join("") + Date.now().toString(36);
-    id = id.slice(0, 24);
-    LS.set("member", id);
-  }
-  return id;
-}
-const ME = memberId();
+// Кто за этим устройством: ID одного из двух людей, выбирается один раз.
+// Сервер знает список (GET /api/room → members); старый ID из прошлой версии сайта подходит, если совпадает.
+let ME = LS.get("member");
 
 // ---------- Состояние ----------
 const state = {
-  code: null,
   room: null,
   tab: "queue",
   kind: "all",
@@ -44,7 +34,7 @@ async function api(path, opts = {}) {
   if (!r.ok) { const e = new Error(data.error || "Сервер не ответил, попробуйте ещё раз"); e.status = r.status; throw e; }
   return data;
 }
-const act = (body) => api(`/api/room?code=${state.code}`, { body: { member: ME, ...body } });
+const act = (body) => api("/api/room", { body: { member: ME, ...body } });
 
 // ---------- Мелочи интерфейса ----------
 function toast(t) {
@@ -57,7 +47,7 @@ function toast(t) {
 const img = (p, size = "w342") => (p ? `/api/img?s=${size}&p=${encodeURIComponent(p)}` : null);
 const kindLabel = (k) => (k === "tv" ? "Сериал" : "Фильм");
 const COLORS = ["#e07a5f", "#5b8def", "#9b6bd6", "#3fa98a", "#d9677f", "#c99a2e"];
-const colorFor = (id) => COLORS[[...id].reduce((s, c) => s + c.charCodeAt(0), 0) % COLORS.length];
+const colorFor = (id) => state.room?.members.find((m) => m.id === id)?.color || COLORS[[...id].reduce((s, c) => s + c.charCodeAt(0), 0) % COLORS.length];
 const nameOf = (id) => {
   if (id === ME) return "Вы";
   const m = state.room?.members.find((m) => m.id === id);
@@ -78,37 +68,39 @@ const metaLine = (i) => [i.year, kindLabel(i.kind), ...(i.genres || []).slice(0,
 
 // ---------- Экраны ----------
 function show(id) {
-  for (const s of ["landing", "joinName", "app"]) $("#" + s).hidden = s !== id;
+  for (const s of ["who", "app"]) $("#" + s).hidden = s !== id;
 }
 
 async function boot() {
-  const params = new URLSearchParams(location.search);
-  const fromLink = (params.get("r") || "").toUpperCase();
-  const saved = LS.get("room");
-  const code = /^[A-Z2-9]{6}$/.test(fromLink) ? fromLink : saved;
-  if (!code) return show("landing");
-
+  // Старые ссылки вида /?r=КОД больше не нужны — убираем хвост из адреса
+  if (location.search) history.replaceState(null, "", "/");
   try {
-    const room = await api(`/api/room?code=${code}`);
-    state.code = code;
-    if (room.members.some((m) => m.id === ME)) return enterRoom(room);
-    $("#joinCodeLabel").textContent = code;
-    $("#joinNameInput").value = LS.get("name", "");
-    show("joinName");
+    state.room = await api("/api/room");
   } catch (e) {
-    if (e.status === 404) { LS.set("room", null); toast("Комната не найдена"); }
-    else toast(e.message);
-    history.replaceState(null, "", "/");
-    show("landing");
+    toast(e.message);
+    setTimeout(boot, 4000);
+    return;
   }
+  if (state.room.members.some((m) => m.id === ME)) enterRoom();
+  else showWho();
 }
 
-function enterRoom(room) {
-  state.room = room;
-  state.code = room.code;
-  LS.set("room", room.code);
-  history.replaceState(null, "", `/?r=${room.code}`);
-  $("#roomCode").textContent = room.code;
+function showWho() {
+  $("#whoList").innerHTML = state.room.members
+    .map((m) => `<button class="who-btn" data-who="${esc(m.id)}"><span class="avatar" style="background:${colorFor(m.id)}">${esc(m.name.slice(0, 1))}</span>${esc(m.name)}</button>`)
+    .join("");
+  show("who");
+}
+$("#whoList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-who]");
+  if (!b) return;
+  ME = b.dataset.who;
+  LS.set("member", ME);
+  enterRoom();
+  toast(`Привет, ${state.room.members.find((m) => m.id === ME).name}!`);
+});
+
+function enterRoom() {
   $("#sort").value = state.sort;
   show("app");
   render();
@@ -120,9 +112,11 @@ function render() {
   const room = state.room;
   if (!room) return;
 
+  const meName = room.members.find((m) => m.id === ME)?.name || "";
   $("#members").innerHTML = room.members
-    .map((m) => `<span class="avatar" style="background:${colorFor(m.id)}" title="${esc(m.id === ME ? m.name + " (вы)" : m.name)}">${esc((m.name || "?").slice(0, 1).toUpperCase())}</span>`)
-    .join("");
+    .map((m) => `<span class="avatar${m.id === ME ? " me" : ""}" style="background:${colorFor(m.id)}">${esc(m.name.slice(0, 1))}</span>`)
+    .join("") + `<span class="me-name">${esc(meName)}</span>`;
+  $("#members").setAttribute("aria-label", `Вы — ${meName}. Нажмите, чтобы сменить`);
 
   const queue = room.items.filter((i) => i.status !== "watched");
   const watched = room.items.filter((i) => i.status === "watched");
@@ -150,7 +144,7 @@ function render() {
     empty.innerHTML = state.tab === "queue"
       ? (queue.length
         ? `<strong>Здесь пусто</strong>Под этот фильтр ничего не подходит.`
-        : `<strong>Очередь пока пустая</strong>Найдите фильм или сериал в строке поиска сверху и нажмите «В список». Друг увидит его сразу.`)
+        : `<strong>Очередь пока пустая</strong>Найдите фильм или сериал в строке поиска сверху и нажмите «В список». Второй увидит его сразу.`)
       : `<strong>Тут будут просмотренные</strong>Откройте фильм из очереди, нажмите «Посмотрели» и поставьте оценку.`;
     return;
   }
@@ -357,69 +351,22 @@ $("#randomBtn").onclick = () => {
   el?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
   toast(`Сегодня смотрим: ${p.title}`);
 };
-$("#inviteBtn").onclick = async () => {
-  const link = `${location.origin}/?r=${state.code}`;
-  try {
-    if (navigator.share && matchMedia("(pointer: coarse)").matches) {
-      await navigator.share({ title: "Киновечер", text: "Заходи в наш список фильмов", url: link });
-      return;
-    }
-    await navigator.clipboard.writeText(link);
-    toast("Ссылка скопирована, отправьте её другу");
-  } catch (e) {
-    if (e?.name !== "AbortError") toast(`Код комнаты: ${state.code}`);
-  }
-};
-$("#homeLink").onclick = (e) => {
-  e.preventDefault();
-  if (!confirm("Выйти из комнаты? Вернуться можно по коду " + state.code)) return;
-  LS.set("room", null);
-  stopPolling();
-  state.room = null;
-  history.replaceState(null, "", "/");
-  show("landing");
+$("#members").onclick = () => {
+  const other = state.room.members.find((m) => m.id !== ME);
+  if (!other || !confirm(`Переключиться на ${other.name}?`)) return;
+  ME = other.id;
+  LS.set("member", ME);
+  render();
+  if ($("#sheet").open) renderSheet();
+  toast(`Теперь вы — ${other.name}`);
 };
 
-// ---------- Вход ----------
-$("#nameInput").value = LS.get("name", "");
-$("#createForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const name = $("#nameInput").value.trim();
-  if (!name) return;
-  LS.set("name", name);
-  const btn = e.submitter || e.target.querySelector("button");
-  btn.disabled = true;
-  try {
-    const { code } = await api("/api/rooms", { body: { name, member: ME } });
-    enterRoom(await api(`/api/room?code=${code}`));
-    toast("Комната создана. Нажмите на код, чтобы пригласить друга");
-  } catch (err) { toast(err.message); }
-  btn.disabled = false;
-});
-$("#joinForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const code = $("#codeInput").value.trim().toUpperCase();
-  if (!/^[A-Z2-9]{6}$/.test(code)) return toast("Код состоит из 6 букв и цифр");
-  history.replaceState(null, "", `/?r=${code}`);
-  boot();
-});
-$("#joinNameForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const name = $("#joinNameInput").value.trim();
-  if (!name) return;
-  LS.set("name", name);
-  try {
-    enterRoom(await act({ action: "join", name }));
-    toast("Вы в комнате");
-  } catch (err) { toast(err.message); }
-});
-
-// ---------- Синхронизация с другом ----------
+// ---------- Синхронизация ----------
 let pollTimer = null;
 async function refresh() {
-  if (!state.code || document.hidden) return;
+  if (!state.room || $("#app").hidden || document.hidden) return;
   try {
-    const room = await api(`/api/room?code=${state.code}`);
+    const room = await api("/api/room");
     if (JSON.stringify(room) !== JSON.stringify(state.room)) {
       state.room = room;
       render();

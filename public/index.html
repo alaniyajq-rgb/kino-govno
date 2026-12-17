@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Киновечер</title>
-<meta name="description" content="Общий список фильмов и сериалов на двоих">
+<meta name="description" content="Наш список фильмов и сериалов">
 <meta name="theme-color" content="#16131c" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f2f0f6" media="(prefers-color-scheme: light)">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -17,40 +17,14 @@
 </head>
 <body>
 
-<!-- Вход -->
-<main id="landing" class="landing" hidden>
+<!-- Кто вы -->
+<main id="who" class="landing" hidden>
   <div class="landing-inner">
     <div class="marquee" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
     <h1 class="brand">Кино<em>вечер</em></h1>
-    <p class="lead">Общий список фильмов и сериалов для вас и друга. Ищете в базе TMDB, добавляете в очередь, после просмотра ставите оценки.</p>
-
-    <form id="createForm" class="panel">
-      <label for="nameInput">Как вас зовут</label>
-      <input id="nameInput" maxlength="30" autocomplete="nickname" placeholder="Например, Эмиль" required>
-      <button class="btn primary" type="submit">Создать комнату</button>
-    </form>
-
-    <form id="joinForm" class="panel">
-      <label for="codeInput">Есть код от друга</label>
-      <div class="row">
-        <input id="codeInput" class="code" maxlength="6" placeholder="K7M2QX" autocomplete="off" autocapitalize="characters" spellcheck="false">
-        <button class="btn" type="submit">Войти</button>
-      </div>
-    </form>
+    <p class="lead">Кто сейчас за экраном?</p>
+    <div class="who-list" id="whoList"></div>
     <p class="credit">Данные о фильмах и постеры: TMDB. Этот сайт использует TMDB API, но не одобрен и не сертифицирован TMDB.</p>
-  </div>
-</main>
-
-<!-- Представиться при входе по ссылке -->
-<main id="joinName" class="landing" hidden>
-  <div class="landing-inner">
-    <h1 class="brand small">Кино<em>вечер</em></h1>
-    <p class="lead">Вас позвали в комнату <b id="joinCodeLabel" class="mono"></b>. Как вас зовут?</p>
-    <form id="joinNameForm" class="panel">
-      <label for="joinNameInput">Имя</label>
-      <input id="joinNameInput" maxlength="30" autocomplete="nickname" required>
-      <button class="btn primary" type="submit">Войти в комнату</button>
-    </form>
   </div>
 </main>
 
@@ -58,13 +32,8 @@
 <div id="app" hidden>
   <header class="top">
     <div class="top-inner">
-      <a class="logo" href="/" id="homeLink" aria-label="Киновечер, на главную">Кино<em>вечер</em></a>
-      <div class="top-right">
-        <div class="members" id="members"></div>
-        <button class="code-chip" id="inviteBtn" title="Скопировать ссылку-приглашение">
-          <span class="mono" id="roomCode"></span><span class="chip-label">Пригласить</span>
-        </button>
-      </div>
+      <span class="logo">Кино<em>вечер</em></span>
+      <button class="members" id="members" title="Сменить, кто вы"></button>
     </div>
     <div class="top-inner search-row">
       <form class="search" id="searchForm" role="search">
